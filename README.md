@@ -1,6 +1,32 @@
 # Discord-Jira Worker
 
-A Cloudflare Worker that integrates Discord with Jira, allowing teams to manage Jira tasks directly from Discord using slash commands.
+A Cloudflare Worker that integrates Discord with Jira and a read-only Zoho MCP chatbot using OpenAI Responses.
+
+## Merged Zoho chatbot
+
+`/zoho ถาม:...` runs through the same Discord application and Worker as the existing Jira commands. Keep the current Interactions Endpoint URL pointing to `https://discord-jira-bot.thagoon-work.workers.dev/`. The Worker verifies Discord signatures, checks guild/channel and user/role allowlists, queues `ZohoChatJob`, and defers the response while OpenAI calls the approved Zoho MCP read tools. No bot token or Discord webhook URL is sent to OpenAI.
+
+Use Node.js 22.9+ and the variable names in `.env.example`. This project keeps the legacy `APP_ID` and `BOT_TOKEN` names. Configure `DISCORD_GUILD_ID`, `ALLOWED_CHANNEL_IDS`, and at least one of `ALLOWED_USER_IDS` / `ALLOWED_ROLE_IDS` for `/zoho`. Configure `ALLOWED_GUILD_IDS` (falling back to `DISCORD_GUILD_ID`) to restrict `/getlicenselist` to approved Discord servers because its Excel attachment includes Product Keys. Other existing Jira and Zoho commands remain registered.
+
+Set `OPENAI_API_KEY`, `OPENAI_MODEL`, `ZOHO_MCP_SERVER_URL`, and explicit read-only `ZOHO_MCP_ALLOWED_TOOLS` locally. MCP results have sensitive fields removed before inference. No scheduled Desk report is added in this chatbot-only merge.
+
+### Security and rollout
+
+- The Zoho CRM license notification endpoint is retired and returns 404. This release requires no Zoho webhook sender configuration. Retirement does not revoke any previously exposed Discord webhook URL.
+- `.env` and `.dev.vars` are ignored. `npm run secrets:check` reports suspicious file/line locations without printing matched values. Pattern scans and `npm audit` do not establish whether historical credentials have been revoked or provide a complete security audit.
+
+Review and test locally first:
+
+```powershell
+npm ci
+npm run check
+npm run smoke
+npm run deploy:check
+```
+
+Run `npm run deploy` when the checks pass. Use `npm run register` only when the global command definitions need updating. Registration upserts the 10 known global commands individually and preserves other commands. Deployment reads chat settings from local `.env` / `.dev.vars`, passes secrets in a temporary file rather than command arguments, and deletes the file afterward. Existing remote Jira/Zoho/bot secrets, KV and D1 bindings are retained. Do not use bare `wrangler deploy`: its checked-in allowlist values are intentionally blank.
+
+The Workflow configuration has no paid-plan CPU override. Dry-run and local tests do not prove live Free-plan CPU limits or the full Discord → OpenAI → Zoho path. After deployment, test `/help`, `/zoho`, and an authorized license export.
 
 ## Project Overview
 
@@ -11,7 +37,8 @@ A Cloudflare Worker that integrates Discord with Jira, allowing teams to manage 
 **Key Dependencies:** `discord-interactions`, `wrangler`.
 
 **Architecture:**
-- `src/worker.js`: Main entry point for handling Discord interactions.
+- `src/index.js`: Worker entry point and Workflow export; `src/worker.js` handles existing Discord/Jira routes.
+- `src/zoho/`: OpenAI + Zoho MCP chat, authorization, deferred Discord replies and Workflow.
 - `register-command.js`: Script to register slash commands with the Discord API.
 - `wrangler.toml`: Configuration for Cloudflare Worker and KV namespaces.
 
@@ -51,7 +78,7 @@ A Cloudflare Worker that integrates Discord with Jira, allowing teams to manage 
 - `bun run log` or `wrangler tail`: View worker logs
 
 ### Deployment
-- `bun run deploy` or `wrangler deploy`: Deploy to Cloudflare Workers
+- `npm run deploy`: Deploy using the local configuration and secret-safe helper described above
 
 ## Discord Slash Commands
 
@@ -109,7 +136,7 @@ Starter listener script:
 ### Wrangler Configuration
 The `wrangler.toml` file includes:
 - Worker name: `discord-jira-bot`
-- Main script: `src/worker.js`
+- Main script: `src/index.js`
 - KV namespaces for caching: `JIRA_CACHE` and `USER_MAP`
 - Environment variables for Jira base URL and project key
 

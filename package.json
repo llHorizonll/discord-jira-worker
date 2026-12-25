@@ -1,15 +1,24 @@
 {
   "name": "discord-jira-worker",
   "type": "module",
+  "engines": { "node": ">=22.9.0" },
   "scripts": {
-    "deploy": "wrangler deploy",
+    "deploy": "node --env-file-if-exists=.env --env-file-if-exists=.dev.vars scripts/deploy.js",
+    "deploy:check": "node --env-file-if-exists=.env --env-file-if-exists=.dev.vars scripts/deploy.js --dry-run",
+    "test": "node --test test/*.test.js",
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "check": "npm run secrets:check && npm test && npm run build",
+    "secrets:check": "node scripts/check-secrets.js",
+    "smoke": "node scripts/smoke-zoho.js",
+    "mcp:tools": "node --env-file-if-exists=.env --env-file-if-exists=.dev.vars scripts/list-mcp-tools.js",
     "dev": "wrangler dev",
-    "register": "bun register-command.js",
+    "register": "node --env-file-if-exists=.env --env-file-if-exists=.dev.vars register-command.js",
     "log": "wrangler tail"
   },
   "dependencies": {
-    "discord-interactions": "^3.4.0",
-    "xlsx": "^0.18.5",
+    "@cfworker/json-schema": "4.1.6",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "discord-interactions": "4.4.0",
     "xlsx-js-style": "^1.2.0"
   },
   "devDependencies": {

@@ -1,9 +1,8 @@
-const APP_ID = process.env.APP_ID;
-const BOT_TOKEN = process.env.BOT_TOKEN;
+import { pathToFileURL } from "node:url";
+import { zohoCommands } from "./src/zoho/commands.js";
 
 // 1. Get Zoho Access Token
-async function getZohoAccessToken() {
-  const env = process.env;
+async function getZohoAccessToken(env) {
   const params = new URLSearchParams({
     grant_type: "refresh_token",
     client_id: env.ZOHO_CLIENT_ID,
@@ -28,15 +27,15 @@ async function getZohoAccessToken() {
 }
 
 // 2. Fetch Zoho Developer Choices
-async function getZohoDeveloperChoices() {
+async function getZohoDeveloperChoices(env) {
   try {
-    const accessToken = await getZohoAccessToken();
+    const accessToken = await getZohoAccessToken(env);
     const res = await fetch(
       "https://desk.zoho.com/api/v1/layouts/483929000000074011/fields/483929000060650088/value?fileType=CSV",
       {
         headers: {
           "Authorization": `Zoho-oauthtoken ${accessToken}`,
-          "orgId": process.env.ZOHO_ORG_ID
+          "orgId": env.ZOHO_ORG_ID
         }
       }
     );
@@ -56,7 +55,7 @@ async function getZohoDeveloperChoices() {
       value: devName
     }));
   } catch (err) {
-    console.error("Warning: Could not fetch Zoho developer choices dynamically, using fallback list.", err.message);
+    console.error("Warning: Could not fetch Zoho developer choices dynamically, using fallback list.");
     return [
       { name: "Ake", value: "Ake" },
       { name: "Ohm", value: "Ohm" },
@@ -66,9 +65,10 @@ async function getZohoDeveloperChoices() {
   }
 }
 
-const developerChoices = await getZohoDeveloperChoices();
-
-const commands = [
+export async function getCommands(env = process.env) {
+const developerChoices = await getZohoDeveloperChoices(env);
+return [
+  ...zohoCommands,
   {
     name: "create",
     description: "📌 Create Jira task with type / priority",
@@ -280,14 +280,24 @@ const commands = [
     description: "🤖 Show bot help",
   },
 ];
+}
 
-await fetch(`https://discord.com/api/v10/applications/${APP_ID}/commands`, {
-  method: "PUT",
-  headers: {
-    Authorization: `Bot ${BOT_TOKEN}`,
-    "Content-Type": "application/json",
-  },
-  body: JSON.stringify(commands),
-});
+export async function registerCommands(env = process.env) {
+  const { APP_ID, BOT_TOKEN } = env;
+  if (!APP_ID || !BOT_TOKEN) throw new Error("APP_ID and BOT_TOKEN are required");
+  const commands = await getCommands(env);
+  for (const command of commands) {
+    const result = await fetch(`https://discord.com/api/v10/applications/${APP_ID}/commands`, {
+      method: "POST",
+      headers: { Authorization: `Bot ${BOT_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify(command),
+    });
+    if (!result.ok) throw new Error(`Discord command registration failed (HTTP ${result.status})`);
+}
+return commands.map((command) => command.name);
+}
 
-console.log("Commands registered");
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try { console.log("Commands registered:", (await registerCommands()).join(", ")); }
+  catch { console.error("Command registration failed. Check local credentials and Discord permissions; secret values were not logged."); process.exitCode = 1; }
+}

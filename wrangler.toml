@@ -1,10 +1,23 @@
 name = "discord-jira-bot"
-main = "src/worker.js"
+main = "src/index.js"
 compatibility_date = "2025-01-01"
+compatibility_flags = ["nodejs_compat"]
 
 [vars]
 JIRA_BASE_URL="https://carmen-ac.atlassian.net"
 JIRA_PROJECT_KEY="C4"
+DISCORD_GUILD_ID=""
+ALLOWED_GUILD_IDS=""
+ALLOWED_CHANNEL_IDS=""
+ALLOWED_ROLE_IDS=""
+ALLOWED_USER_IDS=""
+OPENAI_MODEL="gpt-5-mini"
+ZOHO_MCP_ALLOWED_TOOLS="zohocrm_executecoqlquery,zohodesk_gettickets,zohodesk_getticket,zohodesk_getfields"
+
+[[workflows]]
+name = "discord-jira-zoho-chat"
+binding = "ZOHO_CHAT"
+class_name = "ZohoChatJob"
 
 [[kv_namespaces]]
 binding = "JIRA_CACHE"

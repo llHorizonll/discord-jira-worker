@@ -1,5 +1,7 @@
 import { verifyKey } from "discord-interactions";
 import XLSX from "xlsx-js-style";
+import { handleZohoCommand } from "./zoho/interaction.js";
+import { canUseLicenseExport } from "./zoho/config.js";
 
 const SLA_SQL = `
   (priority IN ('Highest', 'Critical') AND (julianday(resolved_at) - julianday(created_at)) * 24 <= 24) OR
@@ -40,18 +42,6 @@ function embed(title, description, url = null) {
       ],
     },
   };
-}
-
-function valueOrDash(value) {
-  const text = String(value ?? "").trim();
-  return text || "-";
-}
-
-function maskSecret(value) {
-  const text = valueOrDash(value);
-  if (text === "-") return "-";
-  if (text.length <= 8) return "••••••••";
-  return `${text.slice(0, 4)}••••••••${text.slice(-4)}`;
 }
 
 function getMonthDateRange(offsetMonths = 0) {
@@ -230,124 +220,6 @@ function convertToExcel(data, getProductName, productName) {
   return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 }
 
-function buildZohoDiscordPayload(data) {
-  const title = "📄 Zoho CRM Webhook Notification";
-
-  // Helper to format values (true -> ✅, false -> ❌)
-  const formatValue = (value, mask = false) => {
-    const text = String(value ?? "").trim();
-    if (text === "" || text === "-") return "-";
-    if (text.toLowerCase() === "true" || value === true) return "✅";
-    if (text.toLowerCase() === "false" || value === false) return "❌";
-    return mask ? maskSecret(text) : text;
-  };
-
-  const lines = [];
-
-  // Helper to add line if value exists
-  const addLineIfPresent = (label, value, mask = false) => {
-    const formatted = formatValue(value, mask);
-    if (formatted && formatted !== "-" && !String(value).startsWith("${")) {
-      lines.push(`${label}: ${formatted}`);
-    }
-  };
-
-  // 1. Primary fields in the exact requested order
-  const primaryKeys = [
-    { key: "hotelUrl", name: "🔗 **Hotel URL**" },
-    { key: "businessUnit", name: "🏢 **Business Unit**" },
-    { key: "users", name: "🔢 **Users**" },
-    { key: "productId", name: "📦 **Product ID**" },
-    { key: "status", name: "🟢 **Status**" },
-    { key: "requestDate", name: "📅 **Request Date**" },
-    { key: "expiryDate", name: "📅 **Expiry Date**" }
-  ];
-
-  // Keep track of mapped keys to avoid duplicating them in the dynamic section
-  const mappedKeys = ["zohoRecordUrl", "authorization", "adminToken", "emails", "account", "licenseId"];
-
-  // Add primary fields first
-  for (const item of primaryKeys) {
-    addLineIfPresent(item.name, data[item.key] || data[item.key === "productId" ? "product" : ""], false);
-    mappedKeys.push(item.key);
-    if (item.key === "productId") {
-      mappedKeys.push("product");
-    }
-  }
-
-  // Ensure these are marked as mapped to prevent duplicate rendering
-  mappedKeys.push("authorization");
-  mappedKeys.push("adminToken");
-
-  // 2. Dynamic remaining fields (e.g. Use GL, Use AP, Use PMS, etc.)
-  const flagLines = [];
-  for (const [key, val] of Object.entries(data)) {
-    if (!mappedKeys.includes(key)) {
-      // Format camelCase or snake_case key to Title Case
-      let friendlyName = key;
-      if (!key.includes(" ")) {
-        friendlyName = key
-          .replace(/([A-Z])/g, " $1")
-          .replace(/_/g, " ")
-          .replace(/^./, (str) => str.toUpperCase())
-          .trim();
-      }
-      
-      const formatted = formatValue(val);
-      if (formatted && formatted !== "-" && !String(val).startsWith("${")) {
-        // Format boolean flags beautifully (e.g. "✅ Use GL" instead of "Use GL: ✅")
-        if (formatted === "✅" || formatted === "❌") {
-          flagLines.push(`${formatted} **${friendlyName}**`);
-        } else {
-          flagLines.push(`🔸 **${friendlyName}:** ${formatted}`);
-        }
-      }
-    }
-  }
-
-  if (flagLines.length > 0) {
-    lines.push("");
-    lines.push("⚙️ **Configuration / Flags:**");
-    lines.push(...flagLines);
-  }
-
-  // 3. Sensitive fields at the bottom
-  const sensitiveLines = [];
-  const authVal = formatValue(data.authorization, true);
-  const tokenVal = formatValue(data.adminToken, true);
-
-  if (authVal && authVal !== "-") sensitiveLines.push(`🔐 **Authorization:** \`${authVal}\``);
-  if (tokenVal && tokenVal !== "-") sensitiveLines.push(`🔐 **Admin Token:** \`${tokenVal}\``);
-
-  if (sensitiveLines.length > 0) {
-    lines.push("");
-    lines.push(...sensitiveLines);
-  }
-
-  const finalDescription = lines.join("\n");
-
-  return {
-    username: "Zoho Webhook Bot",
-    embeds: [
-      {
-        title,
-        url: data.zohoRecordUrl || undefined,
-        description: finalDescription,
-        color: 5763719,
-        footer: {
-          text: "Zoho CRM • Workflow Middleware"
-        },
-        timestamp: new Date().toISOString()
-      }
-    ]
-  };
-}
-
-function validateZohoPayload(data) {
-  // Relaxed validation to allow flexible payloads from Zoho CRM Webhook
-  return null;
-}
-
 async function getZohoAccessToken(env) {
   // 1. Try to get cached access token from KV
   let accessToken = await env.JIRA_CACHE.get("ZOHO_ACCESS_TOKEN");
@@ -380,13 +252,12 @@ async function getZohoAccessToken(env) {
     });
 
     if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`Failed to exchange ZOHO_CODE: ${res.status} - ${errText}`);
+      throw new Error(`Failed to exchange ZOHO_CODE (HTTP ${res.status})`);
     }
 
     const data = await res.json();
     if (data.error) {
-      throw new Error(`Zoho OAuth Error (authorization_code): ${data.error_description || data.error}`);
+      throw new Error("Zoho OAuth authorization_code exchange failed");
     }
 
     refreshToken = data.refresh_token;
@@ -427,17 +298,17 @@ async function getZohoAccessToken(env) {
 
   const resText = await res.text();
   if (!res.ok) {
-    throw new Error(`Failed to refresh Zoho token: ${res.status} - ${resText}`);
+    throw new Error(`Failed to refresh Zoho token (HTTP ${res.status})`);
   }
 
   let data;
   try {
     data = JSON.parse(resText);
   } catch (e) {
-    throw new Error(`Failed to parse Zoho token response (${res.status}): ${resText.slice(0, 100)}`);
+    throw new Error(`Invalid Zoho token response (HTTP ${res.status})`);
   }
   if (data.error) {
-    throw new Error(`Zoho OAuth Error (refresh_token): ${data.error_description || data.error}`);
+    throw new Error("Zoho OAuth refresh_token exchange failed");
   }
 
   accessToken = data.access_token;
@@ -1003,7 +874,7 @@ async function sendDiscordMessage(env, channelId, embedData) {
     body: JSON.stringify(embedData),
   });
   if (!res.ok) {
-    console.error("Failed to send Discord message:", await res.text());
+    console.error(`Failed to send Discord message (HTTP ${res.status})`);
   }
 }
 
@@ -1222,8 +1093,7 @@ async function updateInteractionResponse(env, interactionToken, messagePayload) 
     body: JSON.stringify(messagePayload),
   });
   if (!response.ok) {
-    const errText = await response.text();
-    console.error(`Failed to update interaction response: ${response.status} - ${errText}`);
+    console.error(`Failed to update interaction response (HTTP ${response.status})`);
   }
 }
 
@@ -1254,8 +1124,7 @@ async function updateInteractionResponseWithFile(env, interactionToken, content,
   });
   
   if (!response.ok) {
-    const errText = await response.text();
-    console.error(`Failed to update interaction response with file: ${response.status} - ${errText}`);
+    console.error(`Failed to update interaction response with file (HTTP ${response.status})`);
   }
 }
 
@@ -1264,76 +1133,12 @@ export default {
     const url = new URL(request.url);
     const pathname = url.pathname.replace(/\/$/, "");
 
+    if (pathname === "/health" && request.method === "GET") {
+      return Response.json({ ok: true, service: "discord-jira-bot" });
+    }
+
     if (pathname === "/webhook/zoho-license") {
-      if (request.method !== "POST") {
-        return Response.json(
-          { ok: false, error: "Method not allowed" },
-          { status: 405 }
-        );
-      }
-
-      if (env.ZOHO_WEBHOOK_SECRET) {
-        const token =
-          request.headers.get("X-Zoho-Webhook-Secret") ||
-          url.searchParams.get("token");
-
-        if (token !== env.ZOHO_WEBHOOK_SECRET) {
-          return Response.json(
-            { ok: false, error: "Unauthorized" },
-            { status: 401 }
-          );
-        }
-      }
-
-      let data;
-      try {
-        data = await request.json();
-      } catch (e) {
-        return Response.json(
-          { ok: false, error: "Invalid JSON body" },
-          { status: 400 }
-        );
-      }
-
-      console.log("Zoho Webhook Payload Received:", JSON.stringify(data, null, 2));
-
-      const validationError = validateZohoPayload(data);
-      if (validationError) {
-        return Response.json(
-          { ok: false, error: validationError },
-          { status: 400 }
-        );
-      }
-
-      const discordPayload = buildZohoDiscordPayload(data);
-      const webhookUrl = env.DISCORD_WEBHOOK_LICENSE;
-
-      const discordResponse = await fetch(webhookUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify(discordPayload)
-      });
-
-      if (!discordResponse.ok) {
-        const errorText = await discordResponse.text();
-        return Response.json(
-          {
-            ok: false,
-            error: "Discord webhook failed",
-            detail: errorText
-          },
-          { status: discordResponse.status }
-        );
-      }
-
-      // Return the exact status code from the Discord response
-      // (Discord Webhook returns a 204 No Content response upon successful delivery)
-      return new Response(null, {
-        status: discordResponse.status,
-        statusText: discordResponse.statusText
-      });
+      return new Response("Not found", { status: 404 });
     }
 
     if (request.method !== "POST") {
@@ -1443,8 +1248,14 @@ export default {
     const timestamp = request.headers.get("x-signature-timestamp");
     const body = await request.text();
 
-    const valid = verifyKey(body, signature, timestamp, env.DISCORD_PUBLIC_KEY);
-
+    let valid = false;
+    try {
+      if (/^[a-f0-9]{128}$/i.test(signature || "") && /^[a-f0-9]{64}$/i.test(env.DISCORD_PUBLIC_KEY || "")
+        && /^\d+$/.test(timestamp || "") && Math.abs(Date.now() / 1000 - Number(timestamp)) <= 300) {
+        valid = await verifyKey(body, signature, timestamp, env.DISCORD_PUBLIC_KEY);
+      }
+    }
+    catch { /* Invalid or missing signature material must fail closed. */ }
     if (!valid) {
       return new Response("bad request", { status: 401 });
     }
@@ -1453,6 +1264,10 @@ export default {
 
     if (interaction.type === 1) {
       return Response.json({ type: 1 });
+    }
+
+    if (interaction.type === 2 && interaction.data?.name === "zoho") {
+      return handleZohoCommand(interaction, env);
     }
 
     const discordUser = interaction.member?.user || interaction.user;
@@ -1739,6 +1554,11 @@ export default {
     }
 
     if (cmd === "getlicenselist") {
+      try {
+        if (!canUseLicenseExport(interaction, env)) throw new Error("Not authorized");
+      } catch {
+        return Response.json({ type: 4, data: { content: "License export contains Product Keys and is restricted to the configured Discord server.", flags: 64 } });
+      }
       try {
         const opts = interaction.data.options || [];
         const productParam = opts.find((o) => o.name === "product")?.value;
@@ -2355,6 +2175,7 @@ export default {
           "🤖 Jira Bot",
           `
             /create – 📌 Create Jira task (supports image attachments)
+            /zoho – 💬 ถามข้อมูล Zoho CRM / Desk แบบอ่านอย่างเดียว
             /sprint – 🏃 Show current sprint board
             /mytasks – 📋 Show tasks assigned to you
             /linkjira – 🔗 Link your Discord account to Jira email
